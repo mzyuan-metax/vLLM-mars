@@ -1,0 +1,3 @@
+interface:
+  display_name: "vLLM-mars Model Trimming"
+  short_description: "Trim mars models for dummy tests or real-weight loading"
