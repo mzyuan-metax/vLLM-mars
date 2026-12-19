@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# 2026 - Modified by mars Integrated Circuits (Shanghai) Co., Ltd. All Rights Reserved.
+#
+# -----------------------------------------------------------------------------
+# Note: Add `HPCC_VISIBLE_DEVICES` handling alongside `CUDA_VISIBLE_DEVICES`.
+#
+# Affected versions: vLLM 0.30.0 (ced6857afa0e), reviewed 2026-10-12.
+#
+# Remove at: Upstream worker launch propagates HPCC_VISIBLE_DEVICES natively and
+#     preserves explicitly supplied visibility settings.
+# -----------------------------------------------------------------------------
+
+from vllm.utils.system_utils import update_environment_variables
+from vllm_mars.patch.utils import patch
+
+
+@patch(
+    "vllm.v1.worker.worker_base",
+    "WorkerWrapperBase.update_environment_variables",
+)
+def update_environment_variables_with_hpcc(
+    self, envs_list: list[dict[str, str]]
+) -> None:
+    envs = envs_list[self.rpc_rank].copy()
+    key = "CUDA_VISIBLE_DEVICES"
+    # /------------------------  mars Modification -------------------------\
+    if key in envs:
+        envs.setdefault("HPCC_VISIBLE_DEVICES", envs[key])
+    # \------------------------- mars Modification -------------------------/
+    update_environment_variables(envs)
