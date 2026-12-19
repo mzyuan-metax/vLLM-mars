@@ -1,0 +1,4 @@
+interface:
+  display_name: "vLLM-mars Full Upgrade"
+  short_description: "Review upstream changes and coordinate whole-repository upgrades"
+  default_prompt: "Use $vllm-mars-upgrade to review the exact upstream revision range and decide HPCC support before editing. Copy the target implementation, reapply required HPCC differences, and finish the full framework, model and patch inventory before e2e and batched validation."
