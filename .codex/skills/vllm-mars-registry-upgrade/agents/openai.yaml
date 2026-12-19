@@ -1,0 +1,4 @@
+interface:
+  display_name: "vLLM-mars Registry Upgrade"
+  short_description: "Adapt registry dispatch and mars quantization contracts"
+  default_prompt: "Use $vllm-mars-registry-upgrade to review and adapt registry code against the target vLLM revision and installed mars APIs, verifying registration, weight layouts and kernel dispatch."

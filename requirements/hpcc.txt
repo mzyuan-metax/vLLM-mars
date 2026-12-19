@@ -1,0 +1,6 @@
+# Common dependencies
+-r hpcc_private.txt
+-r common.txt
+
+numba == 0.65.0
+torch-c-dlpack-ext

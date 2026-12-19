@@ -1,0 +1,4 @@
+interface:
+  display_name: "vLLM-mars Attention Upgrade"
+  short_description: "Adapt attention against installed mars component APIs"
+  default_prompt: "Use $vllm-mars-attention-upgrade to review and adapt the attention code against the target vLLM revision and the installed mars kernels, verifying interfaces and GPU results."
