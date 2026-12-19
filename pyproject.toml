@@ -1,0 +1,196 @@
+[build-system]
+# Should be mirrored in requirements/build.txt
+requires = [
+    "cmake>=3.26.1",
+    "ninja",
+    "packaging>=24.2",
+    "setuptools>=78.1.1,<81.0.0",
+    "setuptools-scm>=8.0",
+    "torch==2.13.0+mars3.10.1.3",
+    "wheel",
+    "jinja2",
+]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vllm_mars"
+authors = [{name = "mars Team"}]
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+readme = "README.md"
+description = "vLLM mars backend plugin"
+classifiers = [
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+]
+# NOTE(mars): vLLM 0.34 requires 3.11+; HPCC wheels support through 3.12.
+requires-python = ">=3.11,<3.13"
+dynamic = [ "version", "dependencies", "optional-dependencies"]
+
+[project.urls]
+Homepage="https://github.com/mars-HPCC/vLLM-mars"
+
+[project.scripts]
+vllm_collect_env = "vllm_mars:collect_env"
+
+[project.entry-points."vllm.platform_plugins"]
+mars = "vllm_mars:register"
+
+[project.entry-points."vllm.general_plugins"]
+mars_attn_backends = "vllm_mars:register_attn_backends"
+mars_out_of_tree = "vllm_mars:register_out_of_tree"
+mars_enhanced_model = "vllm_mars:register_model"
+
+[tool.setuptools_scm]
+# no extra settings needed, presence enables setuptools-scm
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["vllm_mars*"]
+
+[tool.ruff]
+# Note: all these are maintained by vllm
+exclude = [
+"examples",
+"tests",
+"vllm_mars/third_party",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"vllm_mars/version.py" = ["ALL"]
+"vllm_mars/_version.py" = ["ALL"]
+"vllm_mars/csrc/**" = ["ALL"]
+"vllm_mars/models/**" = ["ALL"]
+"tools/**" = ["ALL"]
+# Preserve the existing lint policy of the relocated upgrade helpers.
+".agents/skills/common-sense/scripts/mars_upgrade/**" = ["ALL"]
+"setup.py" = ["G004"]
+
+[tool.ruff.lint]
+select = [
+    # pycodestyle
+    "E",
+    # Pyflakes
+    "F",
+    # pyupgrade
+    "UP",
+    # flake8-bugbear
+    "B",
+    # flake8-simplify
+    "SIM",
+    # isort
+    # "I",
+    # flake8-logging-format
+    "G",
+]
+ignore = [
+    # star imports
+    "F405", "F403",
+    # lambda expression assignment
+    "E731",
+    "E501",
+    # Loop control variable not used within loop body
+    "B007",
+    # f-string format
+    "UP032",
+]
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.mypy]
+plugins = ['pydantic.mypy']
+exclude = '^tests/'
+ignore_missing_imports = true
+check_untyped_defs = true
+follow_imports = "silent"
+
+[tool.pytest.ini_options]
+markers = [
+    "slow_test",
+    "skip_global_cleanup",
+    "core_model: enable this model test in each PR instead of only nightly",
+    "hybrid_model: models that contain mamba layers (including pure SSM and hybrid architectures)",
+    "cpu_model: enable this model test in CPU tests",
+    "cpu_test: mark test as CPU-only test",
+    "split: run this test as part of a split",
+    "distributed: run this test only in distributed GPU tests",
+    "optional: optional tests that are automatically skipped, include --optional to run them",
+]
+
+[tool.ty.src]
+root = "./vllm_mars"
+respect-ignore-files = true
+
+[tool.ty.environment]
+python = "./.venv"
+
+[tool.typos.files]
+# these files may be written in non english words
+extend-exclude = ["tests/models/fixtures/*", "tests/prompts/*", "tests/tokenizers_/*",
+    "benchmarks/sonnet.txt", "tests/lora/data/*", "build/*",
+    "examples/pooling/token_embed/*", "tests/models/language/pooling/*",
+    "vllm/third_party/*", "vllm/entrypoints/serve/instrumentator/static/*", "tests/entrypoints/openai/speech_to_text/test_transcription_validation.py",
+    "docs/governance/process.md", "tests/v1/engine/test_fast_incdec_prefix_err.py", ".git/*",
+    "vllm_mars/third_party/pyhtsml.py", "tools/**", "tests/**", "examples/**", "csrc/**", "requirements/**"]
+ignore-hidden = false
+
+[tool.typos.default]
+extend-ignore-identifiers-re = [".*[Uu][Ee][0-9][Mm][0-9].*"]
+
+[tool.typos.default.extend-identifiers]
+bbc5b7ede = "bbc5b7ede"
+NOOPs = "NOOPs"
+nin_shortcut = "nin_shortcut"
+cudaDevAttrMaxSharedMemoryPerBlockOptin = "cudaDevAttrMaxSharedMemoryPerBlockOptin"
+
+depthwise_seperable_out_channel = "depthwise_seperable_out_channel"
+pard_token = "pard_token"
+ptd_token_id = "ptd_token_id"
+ser_de = "ser_de"
+shared_memory_per_block_optin = "shared_memory_per_block_optin"
+FoPE = "FoPE"
+k_ot = "k_ot"
+view_seperator = "view_seperator"
+inverse_std_variences = "inverse_std_variences"
+
+[tool.typos.default.extend-words]
+certifi = "certifi"
+MoNE = "MoNE"
+mone = "mone"
+iy = "iy"
+indx = "indx"
+# intel cpu features
+tme = "tme"
+dout = "dout"
+Pn = "Pn"
+arange = "arange"
+thw = "thw"
+subtile = "subtile"
+HSA = "HSA"
+setp = "setp"
+CPY = "CPY"
+thr = "thr"
+Thr = "Thr"
+PARD = "PARD"
+pard = "pard"
+AKS = "AKS"
+ba = "ba"
+fo = "fo"
+nd = "nd"
+eles = "eles"
+datas = "datas"
+ser = "ser"
+ure = "ure"
+VALU = "VALU"
+# Walsh-Hadamard Transform
+wht = "wht"
+WHT = "WHT"
+
+[tool.uv]
+no-build-isolation-package = ["torch"]
