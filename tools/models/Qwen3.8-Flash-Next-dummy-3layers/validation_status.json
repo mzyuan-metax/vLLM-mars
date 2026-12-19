@@ -1,0 +1,58 @@
+{
+  "date": "2026-10-27",
+  "timezone": "Asia/Shanghai",
+  "upstream_workspace_commit": "5df63a7203cdb9328d824a27b682e77c7b9928be",
+  "mars_workspace_commit": "703172700abbd84143e530c7c4a723e06619327a",
+  "gpu_occupancy_log": "logs/gpu_occupancy.log",
+  "gpu_allocation": "None; all eight devices occupied and runtime plugin import fails.",
+  "runtime_plugin_check": "Failed before model loading: cannot import DEFERRABLE_TAGS from vllm.device_allocator",
+  "runtime_startup": "UNVERIFIED",
+  "generation": "UNVERIFIED",
+  "image_video_gpu": "UNVERIFIED",
+  "mtp_gpu": "UNVERIFIED",
+  "cleanup": "No GPU service or workers started.",
+  "cpu_structural_and_assets": "PASS",
+  "normalized_config": {
+    "status": "BLOCKED",
+    "error": "ModuleNotFoundError: No module named 'vllm.models.qwen4_exp'"
+  },
+  "environment": {
+    "python": "3.12.11 | packaged by conda-forge | (main, Jun  4 2025, 14:45:31) [GCC 13.3.0]",
+    "executable": "/opt/conda/bin/python",
+    "packages": {
+      "vllm": {
+        "distribution_version": "0.32.0+empty",
+        "origin": "/opt/conda/lib/python3.12/site-packages/vllm/__init__.py"
+      },
+      "vllm_mars": {
+        "distribution_version": "0.30.0+gf2fcc5.d20260929.hpcc3.8.2.6.torch2.10.0",
+        "origin": "/home/m01016/dummy_home/vllm_workspace/vllm-mars/vllm_mars/__init__.py"
+      },
+      "transformers": {
+        "distribution_version": "5.15.1",
+        "origin": "/opt/conda/lib/python3.12/site-packages/transformers/__init__.py"
+      },
+      "torch": {
+        "distribution_version": "2.10.0+mars3.8.2.2",
+        "origin": "/opt/conda/lib/python3.12/site-packages/torch/__init__.py"
+      }
+    }
+  },
+  "configuration_diff_check": {
+    "status": "PASS",
+    "only_changed_fields": [
+      "text_config.full_attention_interval",
+      "text_config.layer_types",
+      "text_config.num_hidden_layers",
+      "vision_config.depth"
+    ]
+  },
+  "non_weight_assets_identical_to_source": "PASS",
+  "copied_files_manifest_sha256": "PASS",
+  "portable_no_symlinks": "PASS",
+  "shell_syntax": "PASS",
+  "warnings": [
+    "Transformers generic tokenizer config fallback does not validate Qwen4 model construction.",
+    "Transformers video processor reports upstream min_frames/max_frames docstring warnings; preprocessing returned valid grids."
+  ]
+}
