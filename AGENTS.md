@@ -16,3 +16,9 @@
   验证状态与已知限制见主分支 AGENTS.md（仓库 main 分支根目录）。
 - 迁移与发布规范见本地技能 `mars-hpcc-convert` / `mars-hpcc-vllm` / `mars-hpcc-offline-build` /
   `mars-hpcc-github`（技能不随仓推送，仅名字）。
+## 3. 功能测试闭环与 runner 记录（2026-12-25，§5A；AGENTS 承载不写入 README）
+
+| 日期 | 场景 | 结论 | 说明与处理 |
+|---|---|---|---|
+| 2026-12-25 | 一键 runner 入库（`mars/tests/run_all.sh`）+ 真机契约终验 | **ALL PASS**（契约面） | 契约探针：vllm（vllm_mars 插件）导入 + torch.cuda + `vllm_mars` 插件包导入 + `vllm --help` CLI；e2e 步门控 SKIP（本线既有证据：0.30 线 e2e 经 vllm-omni-mars 插件验证，OMNI030_E2E_OK + 探针 12/12，见 mars-hpcc-vllm-omni 技能 §6） |
+| 2026-12-25 | 四态清单新增 | 在位 | `mars/reports/service-api-coverage.md` + `mars/reports/api-coverage.md`（分母口径头部声明；⏳ 不计分母） |
