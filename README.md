@@ -8,8 +8,7 @@ vLLM（高吞吐 LLM 推理与服务引擎）的 **Mars HTHPCC（hpcc）移植�
 CUDA 体验；插件按 vLLM 硬件插件 RFC 实现，是 vLLM 社区侧 Mars 后端的推荐接入方式。
 
 > 上游源：[vllm-project/vLLM](https://github.com/vllm-project/vLLM)（Apache-2.0）。
-> **Mars 版本**：`vllm0.35.0-hpcc3.10.2.6`——
-> 本仓发布版本标识；其余版本线信息见 tags 与 [AGENTS.md](AGENTS.md)。
+> 版本线与发布标识（含 SDK 版本）见 [AGENTS.md](AGENTS.md) 与 tags。
 
 ## 特性
 
