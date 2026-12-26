@@ -1,218 +1,148 @@
-<!-- markdownlint-disable MD001 MD041 -->
-<h3 align="center">
-vLLM mars Plugin
-</h3>
+# vLLM-mars
 
-<p align="center">
-| <a href="https://www.mars-tech.com/en/"><b>About mars</b></a> | <a href="https://vllm-mars.readthedocs.io/en/latest/"><b>Documentation</b></a> | <a href="https://slack.vllm.ai"><b>#sig-hpcc</b></a> |
-</p>
+## 1. 概述
 
----
+vLLM-mars 是 vLLM 在 **Mars HTHPCC** 平台上的硬件插件：以 `vllm_mars` 插件包 + 运行时补丁层
+让 vLLM 运行在 Mars GPU 上。平台经 cu-bridge 工具链（`nvcc`/`gnu` → `cucc` → `htcc`）提供
+CUDA 兼容后端；生产路径的 GPU 内核由配套算子库 [hcoplib](https://github.com/mzyuan-metax/hcoplib)
+提供（`USE_PRECOMPILED_KERNEL=1` 默认不编译本地原生扩展）。
 
-*Latest* 🔥
+> 上游源：[vllm-project/vllm](https://github.com/vllm-project/vllm)（Apache-2.0）。
+> 插件遵循 vLLM 硬件插件 RFC（[hardware pluggable](https://github.com/vllm-project/vllm/issues/11162)、
+> [plugin architecture](https://github.com/vllm-project/vllm/issues/19161)）。
 
-- [2026/12] Released vllm-mars **v0.35.0** — aligned with vLLM *v0.35.0*; adds **Qwen4-35B-A3B** support; full generation e2e verified on real Mars GPU hardware.
-- [2026/12] Released vllm-mars **v0.34.0** — aligned with vLLM *v0.34.0*; real-card verified (import probe + generation e2e).
-- [2026/12] Re-adapted **v0.32.0** line with the corrected conversion pipeline (source release).
-- [2026/11] Released vllm-mars **v0.29.0** — aligned with vLLM *v0.29.0*.
+### 版本
 
-## About
+| 分支 | 上游版本 | 状态 | 要点 |
+|---|---|---|---|
+| `v0.36.0-dev` | vLLM v0.36.0 | 真卡验证通过（生成 e2e + torch.compile + MTP）；性能矩阵进行中 | 0.35→0.36 三方合并；MTP 原生拒绝采样；Qwen4-35B-A3B 修复 |
 
-vLLM mars is a hardware plugin that enables vLLM to run on **mars GPUs**. The mars platform provides a CUDA-like backend through [*HPCC*](https://www.mars-tech.com/en/goods/platform.html?cid=4), delivering a near-native CUDA experience on mars hardware via the cu-bridge toolchain (`nvcc`/`gnu` → `cucc` → `htcc`).
+> 版本线与发布标识（含 SDK 版本）见 [AGENTS.md](AGENTS.md) 与 tags；本节只记上游版本。
+> 全版本矩阵见 `main` 分支 README。
 
-It is the recommended approach for supporting the mars backend within the vLLM community.
+## 2. 特性
 
-The plugin is implemented in accordance with the vLLM plugin RFCs:
+**支持**：
 
-- [[RFC]: Hardware pluggable](https://github.com/vllm-project/vllm/issues/11162)
-- [[RFC]: Enhancing vLLM Plugin Architecture](https://github.com/vllm-project/vllm/issues/19161)
+- Mars HTHPCC 平台插件：平台注册与探测（`is_hpcc`）、设备能力查询、HCCL 集合通信映射。
+- 高性能路径：`torch.compile` + CUDA graphs 正常加载与捕获。
+- MTP 投机解码：0.36 原生拒绝采样（Qwen3.5 / Qwen3.8 / Qwen4-35B-A3B 内置 MTP 头）。
+- 张量并行：TP=1 / TP=2（多卡）；DP/all2all 优化路径。
+- 量化后端（`fused_moe` oracle，内核由 hcoplib 提供）：FP8 weight-only-A、INT8（per-token 激活、
+  masked MoE）、INT4/W4A16、MXFP4、未量化 BF16/FP16；W8A8 checkpoint 服务。
+- 模型适配：Qwen3 系列（含 32B dense 与 w8a8 变体）、Qwen3.5（VLM+MTP）、Qwen3.8（VLM+MTP）、
+  Qwen4-35B-A3B（Qwen4Exp/Qwen4Moe 生产名别名 + `qwen4_moe*` config 类）、DeepSeek-V4/V4.1、
+  GLM-5-Next 等（各模型真卡验证状态见 [mars/reports/](mars/reports/)）。
+- 多模态：VLM 模型经本插件服务；扩散/Omni 模型部署见
+  [vllm-omni-mars](https://github.com/mzyuan-metax/vllm-omni-mars)。
+- Mooncake KV cache 集成（早就绪通知优化）。
 
-## Source layout
+**不支持 / 已知限制**（逐项清单与原因见 [mars/docs/KNOWN-ISSUES.md](mars/docs/KNOWN-ISSUES.md)）：
 
-The repository ships the `vllm_mars` plugin package plus the build scaffolding for the
-matching vLLM host:
+- 量化线性内核待重适配：exllama、int8-scaled_mm、fp8-block-scaled_mm（0.36 框架变更，守护跳过）。
+- FP8/FP4 相关能力受平台硬件门控；`torch.compile` 下 rotary 的 native IR out 变算子待配套算子库补齐。
+- 不从 PyPI 安装 vllm host（CUDA 构建会在 hpcc 后端误触发运行时错误）；host 以空设备模式源码构建。
 
-| Path | Role |
-| --- | --- |
-| `vllm_mars/platform.py` | mars/HPCC platform plugin — platform registration, device detection, capability probes. |
-| `vllm_mars/patch/` | runtime monkey-patch layer that adapts vLLM to mars: `bugfix/`, `enhancement/`, `models/` (see `patch/AUDIT.md` for the per-patch audit trail). |
-| `vllm_mars/model_executor/` | model execution: `kernels/` and `layers/`, including the `layers/fused_moe/oracle/` quantization-backend selection (fp8 / int8 / int_wna16 / mxfp4 / unquantized). |
-| `vllm_mars/models/` | model-specific adaptations. |
-| `csrc/` (repo root) | native extensions, built through the cu-bridge toolchain (`cucc` → `htcc`); in production these are replaced by **hcoplib** prebuilt kernels. |
-| `vllm_mars/envs.py` | environment-variable definitions (see [Environment variables](#environment-variables)). |
-| `vllm_mars/distributed/`, `device_allocator/`, `v1/`, `registry/`, `utils/` | supporting modules (collectives, memory, engine wiring, registries, helpers). |
-| `tools/`, `tests/`, `docs/`, `examples/` | tooling, tests, documentation, usage examples. |
+## 3. 功能
 
-## Version branches
+- **插件加载**：vLLM `platform_plugins` entry-point 注册 Hpcc 平台；导入即完成平台探测与内核绑定。
+- **运行时补丁层**（`vllm_mars/patch/`）：bugfix / enhancement / models 三类猴子补丁，逐项审计见
+  `patch/AUDIT.md`；不修改 vLLM host 源码。
+- **量化 oracle**（`vllm_mars/model_executor/layers/fused_moe/oracle/`）：按模型量化配置自动选择
+  mars 后端（fp8 / int8 / int_wna16 / mxfp4 / unquantized），`VLLM_MARS_*` 环境变量调优。
+- **模型适配层**（`vllm_mars/models/`）：Qwen4Exp 超连接/QSA 稀疏注意力、DeepSeek V4 系列、
+  GLM-5-Next 等 mars 专属实现与 Triton/hctlass 内核路由。
+- **服务接口**：`vllm serve` OpenAI 兼容端点（`/v1/completions`、`/v1/chat/completions` 等）与上游一致。
 
-| Branch | Aligned vLLM | Status |
-| --- | --- | --- |
-| `main` | vLLM master | tracks the latest adaptation |
-| `v0.35.0-dev` | vLLM v0.35.0 | **current release** — real-card e2e verified |
-| `v0.34.0-dev` | vLLM v0.34.0 | real-card verified (probe + generation e2e) |
-| `v0.32.0-dev` / `v0.30.0-dev` | vLLM v0.32.0 / v0.30.0 | real-card verified lines |
-| `v0.33.0-dev` | vLLM v0.33.0 | historical |
-| `0.10.2` | vLLM v0.10.2 | historical |
+**测试覆盖**（真机 Mars GPU；完整清单见 [mars/reports/](mars/reports/)）：
 
-## Latest support — v0.35.0
+| 覆盖类别 | 覆盖率 | 清单 |
+|---|---|---|
+| 函数 API（平台插件注册面） | 1/1（100%） | [api-coverage.md](mars/reports/api-coverage.md) |
+| 服务 API 接口 | 1/2（50%，多模态端点矩阵验证进行中） | [service-api-coverage.md](mars/reports/service-api-coverage.md) |
 
-Built for the Mars HTHPCC stack; the release wheel ships 3 native extensions (see [Releases](./releases)). Exact SDK/torch build identifiers live in `AGENTS.md` and the Release assets.
+## 4. 提示词
 
-- **Qwen4-35B-A3B**: `Qwen4MoeForConditionalGeneration` is registered as an alias of the Qwen4Exp implementation (matching upstream vLLM PR #71659), with `qwen4_moe*` config classes; end-to-end generation verified on a synthesized 4-layer dummy.
-- **Full generation e2e** verified on an offline real-card machine (Mars GPU ×2, TP=2) with the real tokenizer: tokenize → attention/MoE (hcoplib + hctlassEx kernels) → sampling → detokenize.
+复制以下提示词给 AI agent（完整版与约束见 [mars/PROMPT.md](mars/PROMPT.md)）：
 
-> Production notes: the vLLM 0.35.0 host does not yet provide `tokenizer_mode="qwen4"` (the native Qwen4 segment chat encoder); real-checkpoint serving needs the Qwen4 tiktoken tokenizer assets and model weights.
-
-## Build & compile
-
-### Prerequisites
-
-- Hardware: mars GPU; OS: Linux
-- Python 3.12 (conda or venv)
-- HPCC SDK (default `/opt/hpcc`) — provides `cucc`/`htcc`, the mars runtime, and the cu-bridge toolchain
-- torch `2.13.0+mars` (matches `requirements/build.txt`)
-- vLLM host of the same version, built from source (step 4)
-- **hcoplib** — the inference operator library providing the `_C`/`_moe_C` kernels (since v0.11.2; production must use hcoplib)
-
-### 1. Environment
-
-```bash
-source env.sh   # sets HPCC_PATH, cu-bridge paths, PATH, LD_LIBRARY_PATH
-# or export manually:
-export HPCC_PATH=/opt/hpcc
-export CUCC_PATH="${HPCC_PATH}/tools/cu-bridge"
-export PATH="${HPCC_PATH}/htgpu_llvm/bin:${HPCC_PATH}/bin:${CUCC_PATH}/tools:${CUCC_PATH}/bin:$VIRTUAL_ENV/bin:$PATH"
-export LD_LIBRARY_PATH="${HPCC_PATH}/lib:${HPCC_PATH}/ompi/lib:${HPCC_PATH}/htgpu_llvm/lib:$LD_LIBRARY_PATH"
-export HTCC_TOOLCHAIN_PROGRAM_TIMEOUT=3
+```text
+在 Mars HTHPCC 真机环境安装并验证 vLLM-mars，按序执行、每步报告结果、失败即止：
+1. 检测运行环境：Mars GPU 驱动与 HTHPCC SDK 在位（ht-smi 可见设备）；
+2. 获取源码：git clone 本仓库 v0.36.0-dev 分支；
+3. 安装依赖：Python 3.12 环境，按 mars/requirements.txt 离线安装；
+4. 构建安装：pip install -r requirements/build.txt && pip install . --no-build-isolation；
+5. 运行验证：bash mars/tests/run_all.sh（导入探针 + 平台探测 + 注册核验）；
+6. 运行 Demo 并验证：vllm serve <模型路径>，curl /v1/chat/completions 完成一次生成。
 ```
 
-### 2. Install hcoplib (operator library)
-
-Install the hcoplib wheel matching your vllm-mars version (from the project's Releases or the mars developer community; the exact wheel name carries the build identifiers and is listed with each Release):
+## 5. 编译
 
 ```bash
-pip install hcoplib-<version>-cp312-manylinux_.whl
+source env.sh                                # HPCC_PATH / cu-bridge / PATH / LD_LIBRARY_PATH
+pip install -r requirements/build.txt        # 构建依赖（离线：本地 wheel 安装）
+pip install . --no-build-isolation           # 安装 vllm-mars 插件
+# 或产出分发 wheel：
+python setup.py bdist_wheel                  # -> dist/vllm_mars-*.whl
 ```
 
-### 3. Build and install vllm-mars
+vLLM host（空设备模式，勿从 PyPI 安装）：
 
 ```bash
-pip install -r requirements/build.txt   # build deps (offline: install torch & deps from local wheels)
-pip install . --no-build-isolation      # install the plugin
-# or produce a distributable wheel:
-python setup.py bdist_wheel             # -> dist/vllm_mars-*.whl
-```
-
-> **Compile modes**: by default (`USE_PRECOMPILED_KERNEL=1`) kernels are imported from hcoplib and nothing native is compiled. Set `USE_PRECOMPILED_KERNEL=0` in **both** build and runtime to compile the in-repo `csrc/` extensions with the real cu-bridge toolchain (`cucc` → `htcc`) instead — useful for kernel development; production should always use hcoplib.
-
-### 4. Build the vLLM host (empty device)
-
-> Do **not** install vllm from PYPI: the CUDA build carries many cuda dependencies and kernels that can wrongly trigger runtime errors on the hpcc backend.
-
-```bash
-git clone --depth 1 --branch releases/v0.35.0 https://github.com/vllm-project/vllm.git
-cd vllm
-python tools/use_existing_torch.py
+git clone --depth 1 --branch v0.36.0 https://github.com/vllm-project/vllm.git
+cd vllm && python tools/use_existing_torch.py
 VLLM_TARGET_DEVICE=empty pip install . --no-build-isolation --no-deps
 ```
 
-### Containerized deployment
+> 详细编译步骤、离线/air-gapped 流程与注意事项见 [mars/QUICK_START.md](mars/QUICK_START.md)；
+> 依赖见第 8 节。
 
-vllm mars also supports deployment only with Docker images released by the [mars developer community](https://developer.mars-tech.com/softnova/docker?package_kind=AI&dimension=docker&deliver_type=%E5%88%86%E5%B1%82%E5%8C%85&ai_frame=vllm-mars), which work out of the box.
-
-> Full offline / air-gapped build flow (virtual CUDA toolkit, dependency wheels, nvcc shim, etc.): see `docs/getting_started/installation/` and the build docs in this repository.
-
-## Model quantization
-
-vllm-mars serves quantized checkpoints through the `fused_moe` **oracle** backends
-(`vllm_mars/model_executor/layers/fused_moe/oracle/`), which map the vLLM quantization
-config onto hcoplib kernels:
-
-| Backend | File | Quantization |
-| --- | --- | --- |
-| FP8 | `oracle/fp8.py` | FP8 weights/activations (weight-only-A path via `VLLM_MARS_USE_FP8_WO_A`). |
-| INT8 | `oracle/int8.py` | INT8 weights, per-token INT8 activations (masked MoE, `VLLM_MARS_MASKED_INT8_MOE`). |
-| INT4 / W4A16 | `oracle/int_wna16.py` | INT4 weight-only quantization. |
-| MXFP4 | `oracle/mxfp4.py` | MX floating-point FP4. |
-| Unquantized | `oracle/unquantized.py` | BF16/FP16 baseline. |
-
-Selection is driven by the model's quantization config; mars-specific paths are tuned by
-the `VLLM_MARS_*` environment variables (see the table below — `VLLM_MARS_USE_FP8_WO_A`,
-`VLLM_MARS_MASKED_INT8_MOE`, `VLLM_MARS_SOURCE_PACKED_MOE`, `VLLM_MARS_NATIVE_MASKED_ACT`).
-Quantization kernels are provided by **hcoplib** — no local quant-kernel compilation is
-required. Serve a quantized checkpoint exactly as upstream vLLM (pass the quantization
-config / point `--model` at the quantized weights); the oracle picks the mars backend.
-
-## Test & verification
-
-Verification is layered; each released line is checked on real mars GPU hardware:
-
-1. **Import probe** — platform detection + full import chain (`vllm`, `vllm_mars`, kernels, CLI). A 12-step probe (S0–S11) asserts the **Hpcc** platform is reported and the entrypoints load.
-2. **Generation e2e** — `vllm serve` with a dummy or real checkpoint: tokenize → attention/MoE → sampling → detokenize. Real-card runs use TP=2 on two GPUs.
-3. **Model-level regression** (per line, as applicable) — quantization accuracy, MoE paths, speculative decoding, etc.
+## 6. 验证
 
 ```bash
-# minimal smoke test
-python -c "import vllm, vllm_mars; print(vllm.__version__, vllm_mars.__version__)"
-vllm serve <dummy-model-dir> --load-format dummy --tokenizer-mode hf ...   # see tools/models/*/run_serve.sh
+bash mars/tests/run_all.sh                   # 导入探针 + 平台探测 + 注册核验（真卡）
+MODEL=<model_dir> bash mars/tests/run_all.sh # 生成 e2e（可加 SPEC_TOKENS=2 验 MTP）
 ```
 
-> Diffusion / multimodal (Omni) model deployment and API-level testing are documented in the
-> **vllm-omni-mars** README (Qwen-Image, MiniMax-H3-Image, single/dual-card profiles).
+> 详细验证条件与用法见 [mars/QUICK_START.md](mars/QUICK_START.md)；逐项清单见 [mars/docs/](mars/docs/)。
 
-## Environment variables
+## 7. 运行（Demo）
 
-### Runtime
+```bash
+vllm serve <model_dir> --tensor-parallel-size 2 --max-model-len 8192
+curl http://127.0.0.1:8000/v1/chat/completions -H "Content-Type: application/json" \
+  -d '{"model": "<model_dir>", "messages": [{"role": "user", "content": "Hello"}], "max_tokens": 32}'
+```
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `HPCC_VLLM_ENABLE_HCTLASS_FUSED_MOE` | `1` | Enable hctlass fused MoE kernels. |
-| `VLLM_MARS_OPTIMIZED_DP_ALL2ALL` | `1` | Enable combined allreduce all2all (optimized DP path). |
-| `VLLM_MARS_ENABLE_FA_SPLIT_FORWARD` | `1` | Split flash-attention forward into prefill/decode for better decode latency and memory usage. |
-| `VLLM_MARS_USE_FP8_WO_A` | `1` | Use the FP8 weight-only-A quantization path. |
-| `VLLM_MARS_USE_QUANT_MAIN_PROJ` | `1` | Use the default quant config for main_proj. |
-| `VLLM_MARS_USE_SGL_FUSED_MOE_GROUPED_TOPK` | `0` | Enable SGL fused-MoE grouped top-k ops (DeepSeek/Kimi models). |
-| `VLLM_MARS_USE_FLASHINFER_SAMPLER` | `0` | Use the upstream FlashInfer top-k/top-p sampler (falls back to `VLLM_USE_FLASHINFER_SAMPLER`). |
-| `VLLM_MARS_DISABLE_ASYNC_OUTPUT` | `1` | Disable the MRV2 async output copy stream (output copies run on the main stream). |
-| `VLLM_MARS_ENABLE_MRV2_HWQ_BALANCING` | `0` | Opt in to HPCC queue balancing with MRV2 async output. |
-| `VLLM_MARS_MASKED_INT8_MOE` | `1` | Masked MoE with per-token INT8 activations (INT8/INT4 weights). |
-| `VLLM_MARS_SOURCE_PACKED_MOE` | `0` | Source-ranked fused norm/quant/pack transport (legacy alias: `VLLM_MARS_W4A8_SOURCE_PACKED_MOE`). |
-| `VLLM_MARS_NATIVE_MASKED_ACT` | `0` | Use hcoplib's native fused activation/quant/pack kernel when available. |
-| `VLLM_MARS_MOONCAKE_EARLY_READY` | `1` | Notify Mooncake P workers as soon as a request is ready to send. |
+> 详细运行说明（量化模型、MTP、多卡、离线环境）见 [mars/QUICK_START.md](mars/QUICK_START.md)；
+> 服务脚本示例见 `tools/models/*/run_serve.sh`。
 
-### Model and path tuning
+## 8. Requirements
 
-Read directly from the environment (defaults in parentheses): `VLLM_MARS_QSA_OPTIMIZED` (1),
-`VLLM_MARS_QSA_TRITON_TOPK` (1), `VLLM_MARS_QSA_SCORE_EARLY_EXIT` (1),
-`VLLM_MARS_DEEPEP_LL_FIXED_EXPERT_GEOMETRY` (0),
-`VLLM_MARS_DEEPEP_LL_BUFFER_MAX_TOKENS` (0), `VLLM_MARS_DEEPEP_LL_BUFFER_MAX_EXPERTS`,
-`VLLM_MARS_SPARSE_MLA_INDEX_GROUP_USE_MAIN_STREAM` (1),
-`VLLM_MARS_EPLB_EXPORT_PATH` / `VLLM_MARS_EPLB_EXPORT_STEPS` / `VLLM_MARS_EPLB_IMPORT_PATH`.
+**硬件**：Mars GPU（TP=2 服务 30B+ 模型需 2 卡；显存按模型规模计）。
 
-### Build and debug
+**软件门槛**：HTHPCC SDK ≥ 3.10（最低版本约束；确切构建版本见 [AGENTS.md](AGENTS.md)）；Linux + Python 3.12。
 
-`USE_PRECOMPILED_KERNEL` (default `1` — kernels are imported from hcoplib; set to `0`
-to build the in-repo csrc extensions), `MAX_JOBS`, `NVCC_THREADS`, `CMAKE_BUILD_TYPE`,
-`VERBOSE`, `CUDA_HOME`, `VLLM_HCCL_SO_PATH`, `LD_LIBRARY_PATH`, `VLLM_TARGET_DEVICE`;
-debug: `USE_VLLM_TRITON_EXPERT` (`0` — use vLLM's fused_moe instead of the hpcc one,
-for comparison).
+**关键依赖**（完整精确版本见依赖文件，安装见 `mars/scripts/install_deps.sh`）：
 
-## Release
+| 依赖 | 版本 | 说明 |
+|---|---|---|
+| torch | 2.13.0 | 深度学习框架（mars 构建，见依赖文件） |
+| [hcoplib](https://github.com/mzyuan-metax/hcoplib) | 0.4.18 | 推理算子库（`_C`/`_moe_C` 内核） |
+| vllm（host） | 0.36.0 | 空设备模式源码构建 |
+| transformers | 5.x | 模型定义与 tokenizer |
 
-- **Branches**: `main` tracks the latest aligned vLLM state; `vX.Y.Z-dev` branches are cut
-  after each vLLM release (e.g. `v0.35.0-dev` for vLLM v0.35.0).
-- **Tags & releases**: GitHub Releases tagged `vX.Y.Z` mark verified, packaged states. The
-  release title carries the mars build identity as `vX.Y.Z+g<sha7>`.
-- **Wheel naming**: `vllm_mars-<version>+g<sha7>.hpcc<SDK>.torch<torch>-cp312-linux_x86_64.whl`
-  — the local segment encodes the source commit and the build environment (HPCC SDK + torch),
-  so wheels from different SDK/torch combinations are distinguishable.
-- **Assets**: each release attaches the plugin wheel and the matching vLLM host wheel
-  (empty-device build). Release notes state the dependency versions (hcoplib, transformers range).
-- **hcoplib**: the operator library is versioned separately (tag `0.4.17` = the kernels build
-  used by the current lines); future hcoplib updates carry an `rc` + timestamp suffix.
+> SDK 版本仅以门槛形式出现；精确构建标识由依赖文件与 Release 附件承载。
+> 依赖文件：[mars/requirements.txt](mars/requirements.txt)。
 
-For more details, please check the [Quickstart Guide](https://vllm-mars.readthedocs.io/en/latest/getting_started/quickstart.html).
+## 9. Release 情况
 
-## License
+本版本线以 tag `v0.36.0` 发布（待性能矩阵数据入档后打 tag），预编译 wheel 与配套 host wheel
+见附件；见 [Releases](../../releases) 页。wheel 命名
+`vllm_mars-<version>+g<sha7>.hpcc<SDK>.torch<torch>-cp312-linux_x86_64.whl`（本地段编码源提交
+与构建环境）。许可与引用：见 [LICENSE](LICENSE)（Apache-2.0）；上游 vLLM 引用格式见其仓库。
 
-Apache License 2.0, as found in the [LICENSE](./LICENSE) file.
+## Disclaimer / 免责声明
+
+本仓库代码基于上游开源项目适配修改，仅供研究测试使用。运行产生的任何系统异常、GPU 硬件损坏、数据丢失等风险，均由使用者自行承担，仓库维护者不承担相关责任。使用即表示同意本声明。联系邮箱：labelnet@foxmail.com。
+
+The code in this repository is adapted from upstream open-source projects for research and testing only. Users shall bear all risks including system exceptions, GPU hardware damage, data loss, etc. The maintainers are not liable for any damages. By using this code, you agree to this disclaimer. Contact: labelnet@foxmail.com.
