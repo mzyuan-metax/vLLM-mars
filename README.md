@@ -59,7 +59,7 @@ CUDA 兼容后端；生产路径的 GPU 内核由配套算子库 [hcoplib](https
 | 覆盖类别 | 覆盖率 | 清单 |
 |---|---|---|
 | 函数 API（平台插件注册面） | 1/1（100%） | [api-coverage.md](mars/reports/api-coverage.md) |
-| 服务 API 接口 | 1/2（50%，多模态端点矩阵验证进行中） | [service-api-coverage.md](mars/reports/service-api-coverage.md) |
+| 服务 API 接口 | 2/2（100%，多模态端点 224×224 矩阵全量覆盖） | [service-api-coverage.md](mars/reports/service-api-coverage.md) |
 
 ## 4. 提示词
 
@@ -136,10 +136,10 @@ curl http://127.0.0.1:8000/v1/chat/completions -H "Content-Type: application/jso
 
 ## 9. Release 情况
 
-本版本线以 tag `v0.36.0` 发布（待性能矩阵数据入档后打 tag），预编译 wheel 与配套 host wheel
+本版本线以 tag `v0.36.0` 发布；预编译 wheel 与配套 host wheel
 见附件；见 [Releases](../../releases) 页。wheel 命名
-`vllm_mars-<version>+g<sha7>.hpcc<SDK>.torch<torch>-cp312-linux_x86_64.whl`（本地段编码源提交
-与构建环境）。许可与引用：见 [LICENSE](LICENSE)（Apache-2.0）；上游 vLLM 引用格式见其仓库。
+`vllm_mars-<version>+hpcc<SDK>.torch<torch>-cp312-linux_x86_64.whl`（本地段编码构建
+环境）。许可与引用：见 [LICENSE](LICENSE)（Apache-2.0）；上游 vLLM 引用格式见其仓库。
 
 ## Disclaimer / 免责声明
 
