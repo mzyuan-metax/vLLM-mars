@@ -59,12 +59,13 @@ vLLM-mars 0.36.0 线的已知问题、限制与规避。每条：现象 → 根�
 
 ## 6. MXFP4 MoE oracle：main 线采用上游后端集（测试前需重适配）
 
-main 线同步（v0.36.0 → 官方 main `20a55dfe0f`）时 `oracle/mxfp4.py` 采用上游后端集合：
-上游在 o36→main 间扩展了 B12X / FLASHINFER / DEEPGEMM 等后端，且 `mxfp4_round_up_hidden_size_and_intermediate_size`、
-`_backend_activation_key` 等函数被上游代码调用（不采用则调用点悬空）。v0.36.0-dev 线的 mars TRITON 路由
-（`vllm_mars.model_executor.layers.fused_moe.experts.triton_moe`）未随之保留。当前性能矩阵模型集合不含
-MXFP4 量化 MoE checkpoint，无实际影响；**main 线测试 MXFP4 MoE 模型前需重适配 mars TRITON 路由**
-（0.36.0-dev 线实现可参考，另见 §1 量化内核重适配队列）。状态：待深挖。
+main 线同步（v0.36.0 → 官方 main `20a55dfe0f`）时 `oracle/mxfp4.py` **保留 0.36 mars 版本**
+（未采用上游重构版）：上游在 o36→main 间重构了该 oracle（B12X / FLASHINFER / DEEPGEMM 后端集合、
+`_backend_activation_key` 等），但 mars 版本已删除 B12X 等定义，直接采用上游变更会产引用缺失；
+且 mars TRITON 路由（`vllm_mars.model_executor.layers.fused_moe.experts.triton_moe`）是 mars
+MXFP4 服务路径，上游版不含。当前性能矩阵模型集合不含 MXFP4 量化 MoE checkpoint，无实际影响；
+**main 线测试 MXFP4 MoE 模型前需重适配**（在 mars 版本上对齐上游接口变更，保留 TRITON 路由；
+另见 §1 量化内核重适配队列）。状态：待深挖。
 
 ## 7. Qwen3.5-4B TP2 预热显存预算（compile+cudagraph+MTP 配置）
 
