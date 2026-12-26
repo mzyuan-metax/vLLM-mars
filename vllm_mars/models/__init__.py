@@ -68,6 +68,16 @@ def register_model():
         "Qwen4ExpMTP", "vllm_mars.models.qwen4_exp:Qwen4ExpMTP"
     )
 
+    # NOTE(mars): Qwen4MoeForConditionalGeneration is the production name of the
+    # Qwen4Exp architecture (Qwen4-35B-A3B). Upstream vLLM >= 0.36 ships a native
+    # Qwen4Exp implementation (CUDA/ROCm only); on this platform the mars
+    # implementation must win so qwen4_moe* resolves here and the duplicate
+    # qwen4_exp_low_latency_gemm custom-op registration is avoided.
+    ModelRegistry.register_model(
+        "Qwen4MoeForConditionalGeneration",
+        "vllm_mars.models.qwen4_exp:Qwen4ExpForConditionalGeneration",
+    )
+
     ModelRegistry.register_model(
         "DeepseekV41ForCausalLM",
         "vllm_mars.models.deepseek_v41:DeepseekV41ForCausalLM",
