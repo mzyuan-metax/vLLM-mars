@@ -8,7 +8,7 @@
 | 日期 | 上游版本 / 基线 | SDK 版本 | 适配改动 | 性能优化项 | 真卡验证结论 | 对应分支 / tag |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-25 | `v0.36.0` tag | 3.10.2.6 | 插件树 `vllm_mars/` 0.35→0.36 三方合并（91 上游变更文件、64 冲突解决）；IR 算子优先级 inductor 感知（compile→native、eager→vllm_c）；MTP 改用 0.36 原生拒绝采样（退役 512-block triton patch）；接口对齐（`gptq_gemm` 移除、sampler 签名、GDN MTP 核 `enable_pdl`、UVA 张量视图）；量化线性内核（exllama/int8/fp8-block）守护跳过待重适配 | torch.compile + cudagraph 正常加载路径打通；MTP 投机解码 | 生成 e2e（qwen3 / qwen3_5）+ torch.compile + MTP 真卡验证通过；性能矩阵（compile+MTP+w8a8，5 模型）进行中 | `v0.36.0-dev`（tag `v0.36.0` 待发布） |
-| 2026-12-26 | `v0.36.0-dev` 增量 | 3.10.2.6 | Qwen4-35B-A3B 修复×2：① 恢复 `Qwen4MoeForConditionalGeneration` → mars 实现注册条目（上游 ≥0.36 原生自带 Qwen4Exp 实现并映射该生产名；缺条目时主模型落入上游 nvidia 实现、与 mars MTP 实现在同一进程重复注册 `qwen4_exp_low_latency_gemm` 算子而崩溃）；② HC inject 权重恢复 `padding_size` 形式（显式第三输出段使 loader 期待不存在的 checkpoint 张量`.weight.2`，物理布局不变） | — | 算子注册冲突消除 + 权重加载通过；真机 serve 验证进行中 | `v0.36.0-dev`（787bba9、8f467b6） |
+| 2026-12-26 | `v0.36.0-dev` 增量 | 3.10.2.6 | Qwen4-35B-A3B 修复×2：① 恢复 `Qwen4MoeForConditionalGeneration` → mars 实现注册条目（上游 ≥0.36 原生自带 Qwen4Exp 实现并映射该生产名；缺条目时主模型落入上游 nvidia 实现、与 mars MTP 实现在同一进程重复注册 `qwen4_exp_low_latency_gemm` 算子而崩溃）；② HC inject 权重恢复 `padding_size` 形式（显式第三输出段使 loader 期待不存在的 checkpoint 张量`.weight.2`，物理布局不变） | — | 算子注册冲突消除（真机实证）；修复②后完整权重加载待真机复核（随性能矩阵 Qwen4 块验证） | `v0.36.0-dev`（787bba9、8f467b6） |
 
 ## 早期版本（简述）
 
