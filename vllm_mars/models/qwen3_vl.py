@@ -1256,6 +1256,8 @@ class Qwen3VLDummyInputsBuilder(BaseDummyInputsBuilder[Qwen3VLProcessingInfo]):
         # so we divide by 2 to get the maximum number of image pixels.
         video_max_pixels = video_size["longest_edge"]
 
+        capped_max_pixels = None
+
         # With the HF processor's per-frame pixel cap enabled
         # (cap_pixels_per_frame, huggingface/transformers#48071), a 2-frame
         # dummy is processed at only 2 * cap pixels, so memory profiling
