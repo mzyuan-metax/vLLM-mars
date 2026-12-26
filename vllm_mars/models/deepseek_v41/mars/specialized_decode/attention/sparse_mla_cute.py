@@ -1312,10 +1312,6 @@ class SparseMlaPrefetchCute:
                 prefetch_l2_line(q_scale_ptr)
 
 
-@cache
-def _kernel(device_index: int, chunks: int, has_sinks: bool):
-    """``SparseMlaDecodeCute`` compiled for a device, chunk count and sinks."""
-
 def _prefetch_kernel(device_index: int, chunks: int):
     """`SparseMlaPrefetchCute` compiled for a device and chunk count."""
     with torch.accelerator.device_index(device_index):
