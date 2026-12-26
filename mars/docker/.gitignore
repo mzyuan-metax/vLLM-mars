@@ -1,0 +1,7 @@
+# 构建机侧生成物（build.sh 暂存 / deb 工具包同步 / 构建日志），不入库
+materials/
+wheels/
+debs/
+debs-toolchain/
+xcb-libs/
+build-*.log
