@@ -102,13 +102,13 @@ class GatedResidual(nn.Module):
         if use_combine:
             self.input_mix_weight_down_block_inject = MergedColumnParallelLinear(
                 self.hyper_hidden_size,
-                [self.lora_rank, self.hc_count]
-                + ([self.pad_size] if self.pad_size else []),
+                [self.lora_rank, self.hc_count],
                 bias=False,
                 params_dtype=config.params_dtype,
                 quant_config=None,
                 prefix=maybe_prefix(prefix, "input_mix_weight_down_block_inject"),
                 return_bias=False,
+                padding_size=self.pad_size,
                 disable_tp=True,
             )
             weight = self.input_mix_weight_down_block_inject.weight
