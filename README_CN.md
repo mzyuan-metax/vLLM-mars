@@ -18,7 +18,7 @@ CUDA 兼容后端；生产路径的 GPU 内核由配套算子库 [hcoplib](https
 | 分支 | 上游版本 | 状态 | 要点 |
 |---|---|---|---|
 | `main` | vLLM main | 基线已同步（2026-12-26）；真机 e2e 待 main 线 venv | 最新官方 main 基线 + 全部 mars 适配（含 Qwen4-35B-A3B 修复） |
-| `v0.36.0-dev` | vLLM v0.36.0 | 真卡验证通过（生成 e2e + torch.compile + MTP）；性能矩阵进行中 | 0.35→0.36 三方合并；MTP 原生拒绝采样；Qwen4-35B-A3B 修复 |
+| `v0.36.0-dev` | vLLM v0.36.0 | 已发布（tag `v0.36.0` + Release + wheel）；性能矩阵 360/360 cell 入档 | 0.35→0.36 三方合并；MTP 原生拒绝采样；Qwen4-35B-A3B 修复 |
 | `v0.35.0-dev` | vLLM v0.35.0 | 真卡 e2e 验证 | 新增 Qwen4-35B-A3B 支持 |
 | `v0.34.0-dev` | vLLM v0.34.0 | 真卡验证（探针 + 生成 e2e） | |
 | `v0.33.0-dev` | vLLM v0.33.0 | 历史版本线 | |
@@ -67,7 +67,7 @@ CUDA 兼容后端；生产路径的 GPU 内核由配套算子库 [hcoplib](https
 | 覆盖类别 | 覆盖率 | 清单 |
 |---|---|---|
 | 函数 API（平台插件注册面） | 1/1（100%） | [api-coverage.md](mars/reports/api-coverage.md) |
-| 服务 API 接口 | 1/2（50%，多模态端点矩阵验证进行中） | [service-api-coverage.md](mars/reports/service-api-coverage.md) |
+| 服务 API 接口 | 2/2（100%，多模态端点 224×224 矩阵全量覆盖） | [service-api-coverage.md](mars/reports/service-api-coverage.md) |
 
 ## 4. 提示词
 
@@ -145,8 +145,8 @@ curl http://127.0.0.1:8000/v1/chat/completions -H "Content-Type: application/jso
 ## 9. Release 情况
 
 各版本以 tag 发布（`vX.Y.Z`），预编译 wheel 与配套 host wheel 见附件；见
-[Releases](../../releases) 页。wheel 命名 `vllm_mars-<version>+g<sha7>.hpcc<SDK>.torch<torch>-cp312-linux_x86_64.whl`
-（本地段编码源提交与构建环境）。许可与引用：见 [LICENSE](LICENSE)（Apache-2.0）；
+[Releases](../../releases) 页。wheel 命名 `vllm_mars-<version>+hpcc<SDK>.torch<torch>-cp312-linux_x86_64.whl`
+（本地段编码构建环境）。许可与引用：见 [LICENSE](LICENSE)（Apache-2.0）；
 上游 vLLM 引用格式见其仓库。
 
 ## Disclaimer / 免责声明
