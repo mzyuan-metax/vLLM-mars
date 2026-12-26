@@ -54,7 +54,11 @@ def apply_qsa_rope(
         )
         return tensor.reshape(shape)
 
-    rotated = rotary_emb.apply_rotary_emb.forward_cuda(
+    # Dispatch through the CustomOp entrypoint: on mars this resolves to the
+    # out-of-tree rope (flash_attn wheel); the host forward_cuda lazily imports
+    # vllm_flash_attn, whose compiled extensions are not shipped with the mars
+    # host wheel.
+    rotated = rotary_emb.apply_rotary_emb(
         tensor[..., :rotary_dim],
         cos,
         sin,
