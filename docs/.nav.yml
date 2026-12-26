@@ -1,0 +1,25 @@
+nav:
+  - Home: README.md
+  - User Guide:
+    # - usage/README.md
+    - Getting Started:
+      - getting_started/quickstart/
+      - getting_started/installation/
+      - getting_started/deployment/
+    - Models:
+      - models/supported_models.md
+    - Release Notes:
+      - glob: release/[0-9]*/
+        sort:
+          direction: desc
+  - Developer Guide:
+    - developing/README.md
+    - Patch Management:
+      - developing/patches/README.md
+    - Model Implementation:
+      - developing/model/registration.md
+    - Debug:
+      - developing/msprobe/msprobe_guide.md
+    # - Inference and Serving:
+      # - serving/*
+# Todo: Add more navigation items here

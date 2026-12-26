@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: Apache-2.0
+# 2026 - Modified by mars Integrated Circuits (Shanghai) Co., Ltd. All Rights Reserved.
+
+# -----------------------------------------------
+# Note: Add plugin-aware scaled-MM kernel dispatch for mars.
+#
+# Affected versions: v0.21.0
+# -----------------------------------------------
+
+import torch
+
+from vllm.model_executor.kernels.linear.int8.cutlass import (
+    CutlassInt8LinearKernel,
+)
+
+from vllm.platforms import PlatformEnum
+
+from vllm import _custom_ops as ops
+
+from vllm.model_executor.kernels.linear import register_linear_kernel
+
+from vllm_mars.model_executor.layers.quantization import (
+    _python_api_ops as hctlass_ops,
+)
+
+
+class HctlassScaledMMLinearKernel(CutlassInt8LinearKernel):
+    @classmethod
+    def is_supported(
+        cls, compute_capability: int | None = None
+    ) -> tuple[bool, str | None]:
+        return True, None
+
+    def apply_weights(
+        self,
+        layer: torch.nn.Module,
+        x: torch.Tensor,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        w_q, w_s, i_s, i_zp, azp_adj = self._get_layer_params(layer)
+
+        # ops.scaled_int8_quant supports both dynamic and static quant:
+        # * dynamic, i_s is None and x_s computed from x.
+        # * static, i_s is scalar and x_s is i_s.
+        symmetric = azp_adj is None
+        x_q, x_s, x_zp = ops.scaled_int8_quant(
+            x.contiguous(), i_s, i_zp, symmetric=symmetric
+        )
+
+        if x_zp is not None:
+            # Currently, static is always per-tensor and dynamic is per-token
+            static = i_zp is not None
+            azp = None if static else x_zp
+            return hctlass_ops.cutlass_scaled_mm_azp(
+                x_q,
+                w_q,
+                scale_a=x_s,
+                scale_b=w_s,
+                out_dtype=x.dtype,
+                azp_adj=azp_adj,
+                azp=azp,
+                bias=bias,
+            )
+        return hctlass_ops.cutlass_scaled_mm(
+            x_q, w_q, scale_a=x_s, scale_b=w_s, out_dtype=x.dtype, bias=bias
+        )
+
+
+register_linear_kernel(
+    kernel_class=HctlassScaledMMLinearKernel,
+    platform=PlatformEnum.OOT,
+    kernel_type="int8",
+)

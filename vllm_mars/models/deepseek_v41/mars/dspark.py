@@ -1,0 +1,768 @@
+# SPDX-License-Identifier: Apache-2.0
+# 2026 - Modified by mars Integrated Circuits (Shanghai) Co., Ltd. All Rights Reserved.
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""DSpark draft model for DeepSeek-V4.1 (semi-autoregressive speculative decoding).
+
+See: qwen3_dspark.py for base architecture. This one is specialized to the
+DSV4.1 DSpark, which reuses the target model's architecture similarly to MTP.
+Its weights ship in the target checkpoint under the ``mtp.{0,1,2}.*`` prefix.
+
+To implement non-causal attention, we leverage the sparse attention implementation to
+include the future query tokens in the top-k indices for each query token.
+"""
+
+from collections.abc import Iterable
+
+import regex as re
+import torch
+import torch.nn as nn
+
+import vllm.envs as envs
+from vllm.config import VllmConfig, get_current_vllm_config
+from vllm.distributed import (
+    get_tensor_model_parallel_rank,
+    get_tensor_model_parallel_world_size,
+)
+from vllm.forward_context import get_forward_context, is_forward_context_available
+from vllm.logger import init_logger
+from vllm_mars.model_executor.kernels.mhc.tilelang import (
+    mhc_post_tilelang,
+)
+from vllm.model_executor.kernels.mhc.triton import hc_collapse_triton
+from vllm.model_executor.layers.fused_moe import (
+    fused_moe_make_expert_params_mapping,
+)
+from vllm.model_executor.layers.layernorm import RMSNorm
+from vllm.model_executor.layers.linear import (
+    MergedColumnParallelLinear,
+    ReplicatedLinear,
+)
+from vllm.model_executor.layers.logits_processor import LogitsProcessor
+from vllm.model_executor.layers.vocab_parallel_embedding import (
+    ParallelLMHead,
+    VocabParallelEmbedding,
+)
+from vllm.model_executor.model_loader.weight_utils import default_weight_loader
+from vllm_mars.models.qwen3_dspark import (
+    DSparkConfidenceHead,
+    DSparkMarkovHead,
+)
+from vllm.model_executor.models.utils import maybe_prefix
+from vllm.models.common.ops.sequence_parallel import (
+    sp_all_gather,
+    sp_padding_mask,
+    sp_shard,
+)
+from vllm_mars.models.deepseek_v4.mars.dspark import (
+    _duplicate_context_wkv_weights,
+)
+
+from vllm_mars.models.deepseek_v41.mars.model import (
+    DeepseekV4DecoderLayer,
+    DeepseekV4Model,
+    _linear_scale_param_name,
+    _use_sequence_parallel,
+    make_deepseek_v4_expert_params_mapping,
+)
+from vllm_mars.models.deepseek_v41.mars.ops.kv_cache_int8 import (
+    fused_deepseek_v4_kv_rope_insert_int8,
+)
+from vllm_mars.models.deepseek_v41.mars.ops.fused_markov import (
+    FusedMarkovSampler,
+)
+
+from vllm.triton_utils import triton, tl
+
+logger = init_logger(__name__)
+
+# MoE expert scale suffix differs by expert dtype (mirrors deepseek_v4 loaders):
+# fp4 experts register ``.weight_scale``; block-fp8 experts ``.weight_scale_inv``.
+_EXPERT_SCALE_RE = re.compile(r"\.experts\.\d+\.w[123]\.scale$")
+# Draft sub-modules the checkpoint places at model level (``mtp.0.main_proj``,
+# ``mtp.<last>.markov_head``) rather than inside a decoder block.
+_MODEL_LEVEL_DSPARK_NAMES = (
+    "main_proj",
+    "main_norm",
+    "norm",
+    "markov_head",
+    "confidence_head",
+)
+
+
+class DSparkDeepseekV4Model(nn.Module):
+    def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
+        super().__init__()
+        assert vllm_config.speculative_config is not None
+        config = vllm_config.speculative_config.draft_model_config.hf_config
+        self.config = config
+        self.hidden_size = config.hidden_size
+        self.hc_mult = config.hc_mult
+        self.hc_eps = config.hc_eps
+        self.rms_norm_eps = config.rms_norm_eps
+        self.num_hidden_layers = config.num_hidden_layers
+        self.target_layer_ids = tuple(config.dspark_target_layer_ids)
+        self.use_sequence_parallel = _use_sequence_parallel(vllm_config)
+
+        self.num_dspark_layers = (
+            getattr(config, "n_mtp_layers", None)
+            or getattr(config, "num_nextn_predict_layers", None)
+            or 3
+        )
+
+        # Shared with the target (aliased by the speculator's loading utility).
+        self.embed_tokens = VocabParallelEmbedding(
+            config.vocab_size,
+            config.hidden_size,
+            prefix=maybe_prefix(prefix, "embed_tokens"),
+        )
+
+        self.main_proj = ReplicatedLinear(
+            config.hidden_size * len(self.target_layer_ids),
+            config.hidden_size,
+            bias=False,
+            return_bias=False,
+            quant_config=vllm_config.quant_config,
+            prefix=maybe_prefix(prefix, "main_proj"),
+        )
+        self.main_norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+
+        self.topk_indices_buffer = torch.empty(
+            vllm_config.scheduler_config.max_num_batched_tokens,
+            config.index_topk,
+            dtype=torch.int32,
+        )
+
+        current_vllm_config = get_current_vllm_config()
+        self.layers = nn.ModuleList(
+            [
+                DeepseekV4DecoderLayer(
+                    current_vllm_config,
+                    prefix=maybe_prefix(prefix, f"layers.{self.num_hidden_layers + i}"),
+                    topk_indices_buffer=self.topk_indices_buffer,
+                )
+                for i in range(self.num_dspark_layers)
+            ]
+        )
+        self.context_wkv_proj = MergedColumnParallelLinear(
+            config.hidden_size,
+            [config.head_dim] * self.num_dspark_layers,
+            bias=False,
+            return_bias=False,
+            quant_config=vllm_config.quant_config,
+            prefix=maybe_prefix(prefix, "context_wkv_proj"),
+            disable_tp=True,
+        )
+
+        # Heads: final norm, and the Markov + confidence heads.
+        # Loaded from the "final" MTP layer weights (mtp.*) in the target
+        # checkpoint. v4.1 has no learned hc_head: the hc copies are
+        # collapsed with a pre-mix derived from the last layer's hc_ffn
+        # projection at the end of forward().
+        self.norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        draft_vocab_size = (
+            getattr(config, "draft_vocab_size", None) or config.vocab_size
+        )
+        self.markov_head = DSparkMarkovHead(
+            config.vocab_size,
+            draft_vocab_size,
+            config.dspark_markov_rank,
+            prefix=maybe_prefix(prefix, "markov_head"),
+        )
+        self.confidence_head: DSparkConfidenceHead | None = None
+        if getattr(config, "enable_confidence_head", True):
+            self.confidence_head = DSparkConfidenceHead(
+                config.hidden_size + config.dspark_markov_rank,
+                prefix=maybe_prefix(prefix, "confidence_head"),
+            )
+
+    def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
+        return self.embed_tokens(input_ids)
+
+    def combine_hidden_states(self, aux_hidden_states: torch.Tensor) -> torch.Tensor:
+        """main_x = main_norm(main_proj(concat of target aux hidden states)).
+
+        ``aux_hidden_states`` is [T, hidden_size * len(target_layer_ids)].
+        """
+        return self.main_norm(self.main_proj(aux_hidden_states))
+
+    @torch.inference_mode()
+    def precompute_and_store_context_kv(
+        self,
+        main_x: torch.Tensor,
+        context_positions: torch.Tensor,
+        context_slot_mappings: list[torch.Tensor | None] | None = None,
+    ) -> None:
+        """Insert the sliding-window context KV for every draft layer.
+
+        Mirrors the reference DSparkAttention: each layer derives its context KV
+        from the SAME projected target hidden ``main_x``, via that layer's own
+        ``wkv`` + ``kv_norm`` + RoPE + quant, then writes it at the
+        layer's context slots.
+
+        ``context_slot_mappings`` is a per-layer list (each entry is the context
+        slot mapping for that layer's kv-cache group, since the hybrid manager may
+        place draft layers in different groups). ``None`` (or a ``None`` entry)
+        runs the projection to reserve workspace but writes nothing (profiling).
+        """
+        all_kv = self.context_wkv_proj(main_x).view(
+            main_x.shape[0], self.num_dspark_layers, self.config.head_dim
+        )
+        for i, (layer, kv) in enumerate(
+            zip(self.layers, all_kv.unbind(1), strict=True)
+        ):
+            slot_mapping = (
+                None if context_slot_mappings is None else context_slot_mappings[i]
+            )
+            attn = layer.attn
+            kv = attn.kv_norm(kv)
+            if slot_mapping is None:
+                continue
+            _insert_context_kv(attn, kv, context_positions, slot_mapping)
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        inputs_embeds: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if inputs_embeds is None:
+            inputs_embeds = self.embed_input_ids(input_ids)
+        full_num_tokens = positions.shape[0]
+        if self.use_sequence_parallel:
+            if envs.VLLM_MOE_SKIP_PADDING and is_forward_context_available():
+                forward_context = get_forward_context()
+                forward_context.is_padding = sp_padding_mask(
+                    forward_context.is_padding, inputs_embeds
+                )
+            inputs_embeds = sp_shard(inputs_embeds)
+            input_ids = sp_shard(input_ids)
+        # Expand to hc_mult copies for hyper-connections ([T, H] -> [T, hc, H]).
+        hidden_states = inputs_embeds.unsqueeze(-2).repeat(1, self.hc_mult, 1)
+
+        residual = post_mix = res_mix = pre_mix = None
+        for layer in self.layers:
+            hidden_states, residual, post_mix, res_mix, pre_mix, _ = layer(
+                hidden_states,
+                positions,
+                input_ids,
+                pre_mix,
+                post_mix,
+                res_mix,
+                residual,
+            )
+        hidden_states = mhc_post_tilelang(hidden_states, residual, post_mix, res_mix)
+        # Collapse the hc copies with the pre-mix from the last layer's FFN
+        # mixes — the mix the reference forward_head applies (hc_pre with the
+        # last block's ffn pre-mix). Return the PRE-norm head hidden;
+        # compute_logits applies self.norm.
+        assert pre_mix is not None
+        hidden_states = hc_collapse_triton(hidden_states, pre_mix)
+        if self.use_sequence_parallel:
+            hidden_states = sp_all_gather(hidden_states)[:full_num_tokens]
+        return hidden_states
+
+
+@triton.jit
+def _dspark_bf16_insert_triton(
+    kv_ptr,
+    cache_ptr,
+    slots_ptr,
+    positions_ptr,
+    cos_sin_ptr,
+    stride_cache_block,
+    stride_cache_row,
+    block_size,
+    HEAD_DIM: tl.constexpr,
+    RD: tl.constexpr,
+):
+    i = tl.program_id(0)
+    slot = tl.load(slots_ptr + i)
+    if slot >= 0:
+        pos = tl.load(positions_ptr + i)
+        ridx = tl.arange(0, RD // 2)
+        cs_base = pos.to(tl.int64) * RD
+        cos = tl.load(cos_sin_ptr + cs_base + ridx).to(tl.float32)
+        sin = tl.load(cos_sin_ptr + cs_base + RD // 2 + ridx).to(tl.float32)
+        base = i.to(tl.int64) * HEAD_DIM + HEAD_DIM - RD
+        even = tl.load(kv_ptr + base + 2 * ridx).to(tl.float32)
+        odd = tl.load(kv_ptr + base + 2 * ridx + 1).to(tl.float32)
+        e = even * cos - odd * sin
+        o = even * sin + odd * cos
+        blk = slot // block_size
+        off = slot % block_size
+        row_base = (
+            blk.to(tl.int64) * stride_cache_block + off.to(tl.int64) * stride_cache_row
+        )
+        hidx = tl.arange(0, HEAD_DIM)
+        tl.store(
+            cache_ptr + row_base + hidx,
+            tl.load(kv_ptr + i.to(tl.int64) * HEAD_DIM + hidx),
+        )
+        tail = row_base + HEAD_DIM - RD
+        tl.store(cache_ptr + tail + 2 * ridx, e.to(cache_ptr.dtype.element_ty))
+        tl.store(cache_ptr + tail + 2 * ridx + 1, o.to(cache_ptr.dtype.element_ty))
+
+
+def _dspark_bf16_context_insert(
+    kv: torch.Tensor,
+    cache: torch.Tensor,
+    slot_mapping: torch.Tensor,
+    positions: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    block_size: int,
+) -> None:
+    torch.ops.vllm_mars.dspark_bf16_context_insert(
+        kv, cache, slot_mapping, positions, cos_sin_cache, block_size
+    )
+
+
+@torch.library.custom_op(
+    "vllm_mars::dspark_bf16_context_insert", mutates_args={"cache"}
+)
+def _dspark_bf16_context_insert_op(
+    kv: torch.Tensor,
+    cache: torch.Tensor,
+    slot_mapping: torch.Tensor,
+    positions: torch.Tensor,
+    cos_sin_cache: torch.Tensor,
+    block_size: int,
+) -> None:
+    _dspark_bf16_insert_triton[(kv.shape[0],)](
+        kv,
+        cache,
+        slot_mapping,
+        positions,
+        cos_sin_cache,
+        cache.stride(0),
+        cache.stride(1),
+        block_size,
+        HEAD_DIM=cache.shape[-1],
+        RD=cos_sin_cache.shape[-1],
+        num_warps=4,
+    )
+
+
+def _insert_context_kv(
+    attn: nn.Module,
+    kv: torch.Tensor,
+    positions: torch.Tensor,
+    slot_mapping: torch.Tensor,
+) -> None:
+    """RoPE + quant + paged-cache insert of (already kv_norm'd) context KV.
+
+    Context tokens have no query. Use the native KV-only op for its supported
+    cache formats and mars's Triton KV-only writer for the INT8 cache.
+    """
+    cache = attn.swa_cache_layer.kv_cache
+    block_size = attn.swa_cache_layer.block_size
+    cos_sin_cache = attn.rotary_emb.cos_sin_cache
+
+    if cache.dtype == torch.int8:
+        fused_deepseek_v4_kv_rope_insert_int8(
+            kv,
+            cache,
+            slot_mapping,
+            positions,
+            cos_sin_cache,
+            block_size,
+        )
+        return
+
+    # The bound cache already is [num_blocks, block_size, bytes_per_token], so
+    # the record width needs no per-layer attribute -- one whose name the
+    # attention layer is free to change (kv_bytes_per_token has to become
+    # swa_bytes_per_token once the sliding-window and compressed records can
+    # differ). block_size stays the layer's, so the op's size(1) check still
+    # cross-checks the two rather than restating the tensor.
+    if cache.dtype == torch.bfloat16:
+        _dspark_bf16_context_insert(
+            kv,
+            cache,
+            slot_mapping,
+            positions,
+            attn.rotary_emb.cos_sin_cache,
+            attn.swa_cache_layer.block_size,
+        )
+        return
+    torch.ops._C.fused_deepseek_v4_kv_rope_insert(
+        kv,
+        cache,
+        slot_mapping,
+        positions,
+        attn.rotary_emb.cos_sin_cache,
+        attn.swa_cache_layer.block_size,
+        attn._flashinfer_fp8_kv_scale if cache.dtype == torch.float8_e4m3fn else None,
+        attn.kv_mxfp8,
+    )
+
+
+def _dspark_quant_prefixes(entry: str, num_hidden_layers: int) -> list[str]:
+    """Module prefixes a checkpoint ``mtp.{stage}.*`` name refers to.
+
+    The W4A8 checkpoints write their ``ignore`` list in the checkpoint's own
+    naming (``mtp.0.attn.wo_a``), while this drafter builds its modules either
+    under the merged layer index (``model.layers.{num_hidden_layers + stage}``,
+    which keeps the per-layer attention/compression routing of the backbone) or
+    at model level for the head stack. Return every prefix the entry may denote;
+    unmatched extras in an ignore list are inert.
+    """
+    match = re.fullmatch(r"mtp\.(\d+)\.(.+)", entry)
+    if match is None:
+        return []
+    stage = int(match.group(1))
+    rest = match.group(2)
+    prefixes = [f"model.layers.{num_hidden_layers + stage}.{rest}"]
+    if rest.split(".", 1)[0] in _MODEL_LEVEL_DSPARK_NAMES:
+        prefixes.append(f"model.{rest}")
+    if rest.startswith("markov_head.embed"):
+        prefixes.append(
+            "model.markov_head.markov_w1" + rest.removeprefix("markov_head.embed")
+        )
+    if rest.startswith("markov_head.head"):
+        prefixes.append(
+            "model.markov_head.markov_w2" + rest.removeprefix("markov_head.head")
+        )
+    if rest == "head" or rest.startswith("head."):
+        prefixes.append("lm_head" + rest.removeprefix("head"))
+    return prefixes
+
+
+def _add_dspark_ignore_entries(quant_config, config) -> None:
+    """Append this drafter's module paths to the checkpoint's ignore list.
+
+    Without this the ``mtp.*`` entries never match the drafter's prefixes, so
+    e.g. ``wo_a`` (stored unquantized, with no scale) would be handed a
+    quantization method and fail to load.
+    """
+    if quant_config is None:
+        return
+    num_hidden_layers = int(getattr(config, "num_hidden_layers", 0) or 0)
+    for attr in ("ignore", "ignored_layers"):
+        entries = getattr(quant_config, attr, None)
+        if entries is None:
+            continue
+        known = set(entries)
+        for entry in list(entries):
+            for prefix in _dspark_quant_prefixes(entry, num_hidden_layers):
+                if prefix not in known:
+                    known.add(prefix)
+                    entries.append(prefix)
+
+
+class DSparkDeepseekV4ForCausalLM(nn.Module):
+    # The drafter ships its own input embedding / output head as ``mtp.0.embed``
+    # and ``mtp.<last>.head`` in the W4A8 checkpoints; loading those flips the
+    # flag below (``load_weights``) so load_dspark_model keeps them instead of
+    # aliasing the target's. FP8 checkpoints omit them and stay aliased.
+    has_own_embed_tokens = False
+    has_own_lm_head = False
+    # Full-vocab draft: draft ids are target ids, no remapping needed.
+    draft_id_to_target_id = None
+
+    def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
+        super().__init__()
+        assert vllm_config.speculative_config is not None
+        self.draft_model_config = vllm_config.speculative_config.draft_model_config
+        self.config = self.draft_model_config.hf_config
+        self.quant_config = vllm_config.quant_config
+        self.linear_scale_name = _linear_scale_param_name(
+            vllm_config, getattr(self.config, "expert_dtype", "fp4")
+        )
+        self.pad_shared_expert = getattr(
+            self.quant_config, "weight_block_size", None
+        ) is not None and not _use_sequence_parallel(vllm_config)
+        # The checkpoint's ``ignore`` list names the drafter's modules ``mtp.*``,
+        # which never matches this model's own prefixes; translate before the
+        # layers pick their quantization methods.
+        _add_dspark_ignore_entries(self.quant_config, self.config)
+        self.model = DSparkDeepseekV4Model(
+            vllm_config=vllm_config, prefix=maybe_prefix(prefix, "model")
+        )
+        # Kept when ``load_weights`` finds the drafter's own table, otherwise
+        # replaced by the target's (see ``has_own_lm_head``).
+        self.lm_head = ParallelLMHead(
+            self.config.vocab_size,
+            self.config.hidden_size,
+            prefix=maybe_prefix(prefix, "lm_head"),
+        )
+        self.logits_processor = LogitsProcessor(self.config.vocab_size)
+        # additional_config={"dspark_fused_markov": true} replaces the speculator's loop
+        # when it would sample a full draft-logits cache with plain Gumbel noise.
+        spec_config = vllm_config.speculative_config
+        extra = vllm_config.additional_config
+        if (
+            isinstance(extra, dict)
+            and extra.get("dspark_fused_markov", False)
+            and spec_config.draft_sample_method == "probabilistic"
+            and not spec_config.enable_adaptive_verification
+            and not vllm_config.model_config.use_fp64_gumbel
+            and getattr(vllm_config, "watermark_config", None) is None
+            and not vllm_config.parallel_config.enable_batch_sharded_sampling
+        ):
+            self.sample_sequential = FusedMarkovSampler(
+                vllm_config.scheduler_config.max_num_seqs,
+                self.config.vocab_size,
+                self.config.dspark_markov_rank,
+                self.draft_model_config.dtype,
+            )
+
+    # --- Hooks used by the speculator -------------------------------------
+
+    def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
+        return self.model.embed_input_ids(input_ids)
+
+    def combine_hidden_states(self, aux_hidden_states: torch.Tensor) -> torch.Tensor:
+        return self.model.combine_hidden_states(aux_hidden_states)
+
+    def get_draft_kv_cache_layer_names(self) -> list[str]:
+        # DSV4 MLA path: each draft layer's sliding-window cache is a separate
+        # layer, named by its prefix.
+        return [layer.attn.swa_cache_layer.prefix for layer in self.model.layers]
+
+    def precompute_and_store_context_kv(
+        self,
+        context_states: torch.Tensor,
+        context_positions: torch.Tensor,
+        context_slot_mappings: list[torch.Tensor | None] | None = None,
+    ) -> None:
+        self.model.precompute_and_store_context_kv(
+            context_states, context_positions, context_slot_mappings
+        )
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        inputs_embeds: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        # Returns the pre-norm collapsed head hidden ([T, hidden_size]).
+        return self.model(input_ids, positions, inputs_embeds)
+
+    def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        """Base logits U_k = lm_head(norm(head_hidden))."""
+        return self.logits_processor(self.lm_head, self.model.norm(hidden_states))
+
+    def compute_draft_logits(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        # Full-vocab draft: base logits, no d2t scatter.
+        return self.compute_logits(hidden_states)
+
+    def compute_draft_logits_local(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        """This TP rank's vocab shard of compute_draft_logits, not gathered."""
+        return self.logits_processor(
+            self.lm_head, self.model.norm(hidden_states), skip_gather=True
+        )
+
+    def map_draft_to_target(self, draft_ids: torch.Tensor) -> torch.Tensor:
+        return draft_ids  # full-vocab: draft ids are target ids
+
+    def markov_embed(self, token_ids: torch.Tensor) -> torch.Tensor:
+        return self.model.markov_head.embed(token_ids)
+
+    def markov_bias(self, markov_embed: torch.Tensor) -> torch.Tensor:
+        return self.model.markov_head.bias(markov_embed, self.logits_processor)
+
+    def compute_confidence(
+        self, head_hidden: torch.Tensor, markov_embed: torch.Tensor
+    ) -> torch.Tensor:
+        """Per-position acceptance probability for each drafted token."""
+        assert self.model.confidence_head is not None
+        return torch.sigmoid(self.model.confidence_head(head_hidden, markov_embed))
+
+    # --- Weight loading ----------------------------------------------------
+
+    def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
+        """Load the ``mtp.{0,1,2}.*`` draft weights from the target checkpoint.
+
+        Non-mtp weights (embed/head/main layers) belong to the target model and
+        are skipped here. ``embed_tokens``/``lm_head`` are aliased from the target.
+        """
+        first_layer = self.model.layers[0]
+        use_native_mega_moe = first_layer.ffn.use_native_mega_moe
+        # Draft MoE layers use the dspark_* expert counts, not the
+        # backbone's (see DeepseekV4MoE and the reference
+        # ModelArgs.get_moe_config).
+        n_draft_experts = (
+            getattr(self.config, "dspark_n_routed_experts", 0)
+            or self.config.n_routed_experts
+        )
+        if use_native_mega_moe:
+            expert_mapping = make_deepseek_v4_expert_params_mapping(n_draft_experts)
+        else:
+            expert_mapping = fused_moe_make_expert_params_mapping(
+                self,
+                ckpt_gate_proj_name="w1",
+                ckpt_down_proj_name="w2",
+                ckpt_up_proj_name="w3",
+                num_experts=n_draft_experts,
+                num_redundant_experts=first_layer.ffn.n_redundant_experts,
+            )
+        expert_scale_suffix = (
+            ".weight_scale"
+            if getattr(self.config, "expert_dtype", "fp4") == "fp4"
+            else ".weight_scale_inv"
+        )
+
+        # (param_name, ckpt_shard_name, shard_id) for non-expert stacked params.
+        stacked_params_mapping = [
+            ("gate_up_proj", "w1", 0),
+            ("gate_up_proj", "w3", 1),
+            ("attn.fused_wqa_wkv", "attn.wq_a", 0),
+            ("attn.fused_wqa_wkv", "attn.wkv", 1),
+        ]
+
+        params_dict = dict(self.named_parameters())
+        loaded_params: set[str] = set()
+
+        weights = _duplicate_context_wkv_weights(weights, len(self.model.layers))
+        tp_size = get_tensor_model_parallel_world_size()
+        tp_rank = get_tensor_model_parallel_rank()
+        n_local_head = self.config.num_attention_heads // tp_size
+        head_start = n_local_head * tp_rank
+        head_end = n_local_head * (tp_rank + 1)
+
+        for name, loaded_weight in weights:
+            mapped = self._remap_dspark_name(name)
+            if mapped is None:
+                continue
+            name = mapped
+            # The drafter owns these tables only when the checkpoint ships them
+            # (``mtp.0.embed`` / ``mtp.<last>.head``); otherwise the speculator's
+            # loader aliases the target's, which needs the flags left False.
+            if name == "model.embed_tokens.weight":
+                self.has_own_embed_tokens = True
+            elif name == "lm_head.weight":
+                self.has_own_lm_head = True
+
+            # ``.scale`` -> per-method scale suffix.
+            if name.endswith(".scale"):
+                suffix = (
+                    expert_scale_suffix
+                    if _EXPERT_SCALE_RE.search(name)
+                    else f".{self.linear_scale_name}"
+                )
+                name = name.removesuffix(".scale") + suffix
+            if ".shared_experts.w2" in name:
+                name = name.replace(".shared_experts.w2", ".shared_experts.down_proj")
+            if self.pad_shared_expert and ".shared_experts." in name:
+                loaded_weight = DeepseekV4Model._pad_shared_expert_weight(
+                    self.quant_config, name, loaded_weight
+                )
+
+            if name.startswith("model.context_wkv_proj."):
+                param = params_dict[name]
+                param.weight_loader(param, loaded_weight, loaded_weight.shard_id)
+                loaded_params.add(name)
+                continue
+
+            # E8M0 expert scales: keep raw exponent bytes.
+            if ".experts." in name:
+                if (
+                    "weight_scale" in name
+                    and loaded_weight.dtype == torch.float8_e8m0fnu
+                ):
+                    loaded_weight = loaded_weight.view(torch.uint8)
+                for param_name, weight_name, expert_id, shard_id in expert_mapping:
+                    if weight_name not in name:
+                        continue
+                    name_mapped = name.replace(weight_name, param_name)
+                    param = params_dict[name_mapped]
+                    success = param.weight_loader(
+                        param,
+                        loaded_weight,
+                        name_mapped,
+                        shard_id=shard_id,
+                        expert_id=expert_id,
+                        return_success=True,
+                    )
+                    if success:
+                        loaded_params.add(name_mapped)
+                        break
+                continue
+
+            # Stacked rules only apply to decoder-layer weights. Head-stack params
+            # (main_proj/norm/markov_head/confidence_head) load directly —
+            # otherwise e.g. "markov_w1" would collide with the "w1" shard rule.
+            is_layer_param = name.startswith("model.layers.")
+            for param_name, weight_name, stacked_shard_id in stacked_params_mapping:
+                if not is_layer_param or weight_name not in name:
+                    continue
+                name = name.replace(weight_name, param_name)
+                param = params_dict[name]
+                param.weight_loader(param, loaded_weight, stacked_shard_id)
+                loaded_params.add(name)
+                break
+            else:
+                if "attn_sink" in name:
+                    narrow = loaded_weight[head_start:head_end]
+                    params_dict[name][: narrow.shape[0]].copy_(narrow)
+                    loaded_params.add(name)
+                    continue
+                if name.endswith(".ffn.gate.bias"):
+                    name = name.replace(
+                        ".ffn.gate.bias", ".ffn.gate.e_score_correction_bias"
+                    )
+                param = params_dict[name]
+                weight_loader = getattr(param, "weight_loader", default_weight_loader)
+                weight_loader(param, loaded_weight)
+                loaded_params.add(name)
+
+        self.process_weights_after_loading()
+        logger.info_once(
+            "DSpark draft model loaded: %d params (own embed=%s, own head=%s)",
+            len(loaded_params),
+            self.has_own_embed_tokens,
+            self.has_own_lm_head,
+        )
+        return loaded_params
+
+    def _finalize_moe(self) -> None:
+        for layer in self.model.layers:
+            layer.ffn.finalize_mega_moe_weights()
+
+    def process_weights_after_loading(self) -> None:
+        self._finalize_moe()
+
+    def _remap_dspark_name(self, name: str) -> str | None:
+        """Map a checkpoint ``mtp.{i}.*`` name to this model's parameter path.
+
+        Returns None for non-mtp weights (owned by the target model).
+        """
+        if name.startswith("context_wkv_proj."):
+            return f"model.{name}"
+        m = re.match(r"mtp\.(\d+)\.(.*)", name)
+        if m is None:
+            return None
+        stage = int(m.group(1))
+        rest = m.group(2)
+        if rest.startswith("confidence_head.") and self.model.confidence_head is None:
+            return None
+        # The checkpoint calls the Markov head's factors ``embed``/``head``;
+        # DSparkMarkovHead registers them as ``markov_w1``/``markov_w2``.
+        if rest.startswith("markov_head.embed."):
+            return "model.markov_head.markov_w1." + rest.removeprefix(
+                "markov_head.embed."
+            )
+        if rest.startswith("markov_head.head."):
+            return "model.markov_head.markov_w2." + rest.removeprefix(
+                "markov_head.head."
+            )
+        # The W4A8 checkpoints also ship the drafter's own input embedding and
+        # output head (``mtp.0.embed`` / ``mtp.<last>.head``); those load into
+        # this model instead of the target's aliased tables. Checked after the
+        # Markov rules so ``markov_head.embed``/``head`` stay with the head.
+        if rest.startswith("embed."):
+            return "model.embed_tokens." + rest.removeprefix("embed.")
+        if rest.startswith("head."):
+            return "lm_head." + rest.removeprefix("head.")
+        # Head-stack params live at model level (mtp.last), context combiner at
+        # model level (mtp.0); everything else is a per-layer decoder block.
+        head_prefixes = (
+            "norm.",
+            "markov_head.",
+            "confidence_head.",
+        )
+        if rest.startswith(("main_proj.", "main_norm.")) or rest.startswith(
+            head_prefixes
+        ):
+            return f"model.{rest}"
+        return f"model.layers.{stage}.{rest}"

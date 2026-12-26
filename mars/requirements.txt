@@ -1,0 +1,8 @@
+# vLLM-mars 运行时依赖（单一事实源；精确版本以真机环境为准）
+# 安装：pip install --no-index --find-links <wheelhouse> -r mars/requirements.txt
+# 说明：vllm host 与 torch 需与构建环境同代（host 时代匹配硬约束）；
+#       内核算子由 hcoplib 提供（USE_PRECOMPILED_KERNEL=1 默认路径）。
+torch==2.13.0+mars3.10.2.6
+vllm==0.36.0
+hcoplib==0.4.18
+transformers>=5.0,<6.0
