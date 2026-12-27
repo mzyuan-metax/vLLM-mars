@@ -17,8 +17,11 @@
 - **闭包来源**：`requirements-image-0.36.txt` = 0.35 线已验证闭包
   （125 pin）+ 0.36 增量：
     - `vllm==0.36.0`（host，empty 构建，无 .so）；
-    - `vllm_mars==0.36.0+hpcc3.10.2.6.torch2.13.0`（Release 附件同款 wheel，
-      含 Qwen4 修复链 787bba9/8f467b6/83ffa5d/a99d6c3）；
+    - `vllm_mars==0.36.0+hpcc3.10.2.6.torch2.13.0`（从分支 tip 重建的 wheel
+      `2aa5b1c0`，含 Qwen4 修复链 787bba9/8f467b6/83ffa5d/a99d6c3 +
+      `hcHostAlloc_v0` 映射；Release 附件 wheel `b9bb6398` 缺 `_v0` 映射——
+      构建树 divergence 所致，SDK 3.10.2.6 上 serve 插件加载即崩——已隔离，
+      详见发布记录与 mars-hpcc-docker 台账）；
     - `hcoplib==0.4.18+ge95d202...`（分支 `mars/requirements.txt` 单一事实源
       pin；0.36 性能矩阵基线实测于 0.4.17——0.4.18 = 0.4.17 + GDN enable_pdl
       增量 + 版本 bump，e2e 覆盖 GDN 路径验证兼容性）；
@@ -67,4 +70,8 @@
 
 | 日期 | tag | 构建结果 | 验证 | 推送 |
 |------|-----|----------|------|------|
-| （待填） | | | | |
+| 2026-12-27 | `0.36.be83db9.hpcc3.10.2.6-torch2.13-py312-ubuntu22.04-amd64-RC270015` | ✅ 构建成功（36.5GB 磁盘/12.1GB 内容；底座层指令与 0.35 一致但版本 ARG 变更致全量重建；wheels 物料含从分支 tip 重建的 vllm_mars 0.36 wheel `2aa5b1c0`——Release 附件 wheel `b9bb6398` 缺 `hcHostAlloc_v0` 映射已隔离） | ✅ 构建时验证（torch/vllm/vllm_mars/hcoplib/platform_plugins=['mars']）；✅ 无卡探针（版本/WORKDIR/工具链/eco 导入）；✅ GPU 冒烟（matmul + qwen_sparse_attn/flash_attn/xformers 导入）；✅ Qwen3.8-27B tp1：bench 5 cell 24/25 指标 \|Δ\|≤5%（吞吐 ±3.1%/TPOT ±4.1%/MTP 逐 cell 一致）+ gen_e2e GEN_E2E_OK；✅ Qwen4-35B-A3B tp2：深预热定界 PASS（c1 ±1.3%/c8 ±4%/c16 -5.6% 双 io 对一致/c64 +15.8%/256x256 -0.8%；低并发 c2/c4 双向偏差=首触伪影，基线自身早期 cell 同被抬高 2-3.5×；TPOT 全 ≤+5.5%、MTP ±0.06） | ✅ **已推送 ACR**（digest sha256:8dbddecb...，2026-12-27 14:17） |
+
+验证方法学备注：c16 运行间方差实证 -1.7%~-15.6%（三轮实测），单 cell 单次测量
+（num_prompts=并发数）的方法学噪声底 ±5-15%；低并发 cell TTFT 对会话内位置敏感
+（首触编译/图捕获代价），对比须控制预热状态（镜像基线预热序列：同 io 对 c1-c8 先行）。
