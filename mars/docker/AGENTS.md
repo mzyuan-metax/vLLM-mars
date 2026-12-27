@@ -20,8 +20,9 @@
     - `vllm_mars==0.36.0+hpcc3.10.2.6.torch2.13.0`（从分支 tip 重建的 wheel
       `2aa5b1c0`，含 Qwen4 修复链 787bba9/8f467b6/83ffa5d/a99d6c3 +
       `hcHostAlloc_v0` 映射；Release 附件 wheel `b9bb6398` 缺 `_v0` 映射——
-      构建树 divergence 所致，SDK 3.10.2.6 上 serve 插件加载即崩——已隔离，
-      详见发布记录与 mars-hpcc-docker 台账）；
+      构建树 divergence 所致，SDK 3.10.2.6 上 serve 插件加载即崩——已隔离；
+      **2026-12-27 Release 附件已替换为重建版**：GitHub asset 950727823 /
+      Gitee 4386214，双端下载回读 sha256 `2aa5b1c0fed81a44...` 一致）；
     - `hcoplib==0.4.18+ge95d202...`（分支 `mars/requirements.txt` 单一事实源
       pin；0.36 性能矩阵基线实测于 0.4.17——0.4.18 = 0.4.17 + GDN enable_pdl
       增量 + 版本 bump，e2e 覆盖 GDN 路径验证兼容性）；
