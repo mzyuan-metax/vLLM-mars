@@ -143,3 +143,65 @@ def test_joyai_draft_override_preserves_dense_mtp_identity():
     result = SpeculativeConfig.hf_config_override(config, None)
     assert result.joyai_dense_mtp is True
     assert result.model_type == "deepseek_mtp"
+
+
+def test_bench_serve_cmd_runs_main_then_forces_exit(monkeypatch):
+    from vllm.entrypoints.cli.benchmark.serve import BenchmarkServingSubcommand
+    from vllm_mars.patch.enhancement.chores import bench_serve_exit
+
+    events = []
+    monkeypatch.setattr(
+        "vllm.benchmarks.serve.main",
+        lambda args: events.append(("main", args)),
+    )
+    monkeypatch.setattr(
+        bench_serve_exit,
+        "_force_exit",
+        lambda status=0: events.append(("exit", status)),
+    )
+    args = SimpleNamespace(tag="bench")
+    BenchmarkServingSubcommand.cmd(args)
+    assert events == [("main", args), ("exit", 0)]
+
+
+def test_bench_serve_cmd_propagates_errors_without_exit(monkeypatch):
+    from vllm.entrypoints.cli.benchmark.serve import BenchmarkServingSubcommand
+    from vllm_mars.patch.enhancement.chores import bench_serve_exit
+
+    events = []
+
+    def failing_main(args):
+        events.append(("main", args))
+        raise RuntimeError("benchmark failed")
+
+    monkeypatch.setattr("vllm.benchmarks.serve.main", failing_main)
+    monkeypatch.setattr(
+        bench_serve_exit,
+        "_force_exit",
+        lambda status=0: events.append(("exit", status)),
+    )
+    args = SimpleNamespace(tag="bench")
+    with pytest.raises(RuntimeError, match="benchmark failed"):
+        BenchmarkServingSubcommand.cmd(args)
+    assert events == [("main", args)]
+
+
+def test_force_exit_flushes_before_terminating(monkeypatch):
+    from vllm_mars.patch.enhancement.chores import bench_serve_exit
+
+    events = []
+    monkeypatch.setattr(
+        bench_serve_exit,
+        "sys",
+        SimpleNamespace(
+            stdout=SimpleNamespace(flush=lambda: events.append("stdout")),
+            stderr=SimpleNamespace(flush=lambda: events.append("stderr")),
+        ),
+    )
+    monkeypatch.setattr(
+        bench_serve_exit,
+        "os",
+        SimpleNamespace(_exit=lambda code: events.append(("exit", code))),
+    )
+    bench_serve_exit._force_exit(0)
+    assert events == ["stdout", "stderr", ("exit", 0)]
