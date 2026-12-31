@@ -1,5 +1,7 @@
 # vLLM-mars
 
+[中文版](README_CN.md)
+
 ## 1. Overview
 
 vLLM-mars is a hardware plugin for vLLM on the **Mars HTHPCC** platform: the `vllm_mars`
@@ -17,11 +19,16 @@ native extensions are compiled by default).
 
 | Branch | Upstream version | Status | Highlights |
 |---|---|---|---|
+| `main` | vLLM v0.36.0 | Latest ported version line (upshifted from `v0.36.0-dev`, 2026-12-31); released (tag `v0.36.0` + Release + wheels); real-card verified (e2e + perf matrix 360/360 cells archived) | 0.35→0.36 three-way merge; MTP native rejection sampling; Qwen4-35B-A3B fixes; bench serve client exit patch |
 | `v0.36.0-dev` | vLLM v0.36.0 | Released (tag `v0.36.0` + Release + wheels); performance matrix 360/360 cells archived | 0.35→0.36 three-way merge; MTP native rejection sampling; Qwen4-35B-A3B fixes |
+| `v0.35.0-dev` | vLLM v0.35.0 | Real-card e2e verified | Added Qwen4-35B-A3B support |
+| `v0.34.0-dev` | vLLM v0.34.0 | Real-card verification (probes + generation e2e) | |
+| `v0.33.0-dev` | vLLM v0.33.0 | Historical version line | |
+| `v0.32.0-dev` / `v0.30.0-dev` | vLLM v0.32.0 / v0.30.0 | Real-card verified version lines | |
+| `0.10.2` | vLLM v0.10.2 | Historical version line | |
 
 > Version lines and release identifiers (incl. SDK version) live in [AGENTS.md](AGENTS.md)
-> and tags; this section records upstream versions only. The full version matrix is in the
-> `main` branch README.
+> and tags; this section records upstream versions only.
 
 ## 2. Features
 
@@ -85,7 +92,7 @@ Copy the following prompt to an AI agent (full version and constraints in
 Install and verify vLLM-mars on a Mars HTHPCC real machine; execute in order, report
 each step's result, and stop on failure:
 1. Detect the runtime environment: Mars GPU driver and HTHPCC SDK in place (ht-smi shows devices);
-2. Fetch sources: git clone the v0.36.0-dev branch of this repository;
+2. Fetch sources: git clone the corresponding branch of this repository (main or vX.Y.Z-dev);
 3. Install dependencies: Python 3.12 environment, offline install per mars/requirements.txt;
 4. Build and install: pip install -r requirements/build.txt && pip install . --no-build-isolation;
 5. Run verification: bash mars/tests/run_all.sh (import probes + platform detection + registration check);
@@ -157,7 +164,7 @@ curl http://127.0.0.1:8000/v1/chat/completions -H "Content-Type: application/jso
 
 ## 9. Release Status
 
-This version line is released as tag `v0.36.0`; prebuilt plugin wheels and the companion
+Each version is released as a tag (`vX.Y.Z`); prebuilt plugin wheels and the companion
 host wheel are attached — see the [Releases](../../releases) page. Wheel naming
 `vllm_mars-<version>+hpcc<SDK>.torch<torch>-cp312-linux_x86_64.whl` (local segment encodes
 the build environment). License and citation: see [LICENSE](LICENSE) (Apache-2.0); upstream
