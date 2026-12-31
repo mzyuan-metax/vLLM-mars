@@ -27,6 +27,12 @@
 | 2026-12-31 | 推送前全树红线审计（audit.sh 全树模式） | main 线（README 上移重建 + AGENTS §1） | AUDIT PASS（禁串/CI/运维/型号/SDK 版本检查零真命中） |
 | 2026-12-31 | 分支上移（老板 item 111 裁决选项 A） | main := v0.36.0-dev tip（force-push，仅 GitHub） | 前置核实 forks=1（qindj）经老板知悉接受；main 独有提交孤儿化经核实无损失 |
 
+### 红线豁免台账
+
+| 仓库 | 日期 | 场景 | 批准人 | 因由与处置 |
+|---|---|---|---|---|
+| vLLM-mars | 2026-12-31 | main 历史重写（force-push 上移至 0.36 线，「禁直推 main」红线豁免，作以后同类先例） | 老板（经 mzyuan 转达；item 111 裁决选项 A + 细化 msg_b7cf9bd8d415） | 因由：0.36.0 已发布、main 对齐已发布线；旧 main（vllm master 形态）与 v0.36.0-dev 为无共同祖先孤儿线，孤儿化提交经核实无代码损失（fused_moe oracle 两线逐字节一致、sparse_mla_cute 以 0.36 线为更新版本）。处置：备份 tag `archive/main-pre-upshift-862f003`（=862f003，仅 GitHub 端）在位、回退有路；forks=1（qindj/vLLM-mars）老板知悉、接受分叉、不代管；Gitee main 不同步中间态、待下次 tag/Release 自然追平 |
+
 ---
 
 ## Project skills and agents
