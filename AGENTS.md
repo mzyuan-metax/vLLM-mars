@@ -1,4 +1,33 @@
-# Project skills and agents
+# AGENTS.md — vLLM-mars
+
+> 面向 AI agent 与开发者：本仓库是什么、版本线与发布标识、如何编译与测试、实机关键坑。
+> 本文件是仓内 mars 版本标识 / SDK 版本的唯一载体；README 只保留最低约束
+> （`HTHPCC SDK ≥ X.Y.Z`），不出现 SDK 版本号与 mars 版本标识。
+
+## 1. 仓库概述
+
+- **项目**：vLLM（高吞吐 LLM 推理与服务引擎）的硬件插件形态——`vllm_mars` 插件包 +
+  运行时补丁层（`vllm_mars/patch/`）让 vLLM 运行在 Mars GPU；vLLM host 以空设备模式
+  源码构建（不从 PyPI 安装），生产路径内核由配套算子库 hcoplib 提供。
+- **Mars 版本**：`vllm0.36.0-hpcc3.10.2.6`（main 线 host 基线 0.36.0 + 构建 SDK
+  3.10.2.6；与 `v0.36.0` 发布线 wheel 本地段一致；main 线自身暂无独立 tag/Release）。
+- **目标栈**：Mars HTHPCC（hpcc）；GPU 泛称 Mars GPU；cu-bridge 编译链
+  （`nvcc`/`gnu` → `cucc` → `htcc`）。
+- **迁移概要**：边界感知命名转换（厂商栈命名空间 → hpcc/mars，规则固化在本地技能）+
+  补丁层平台适配，而非重写；权威规则表见 `mars-hpcc-vllm` 技能 `references/rules.json`。
+- **分支**：`main`（vllm master 形态，0.36 代际基线 + mars 适配增量）+ 版本分支
+  `v0.30.0-dev` / `v0.32.0-dev` / `v0.33.0-dev` / `v0.34.0-dev` / `v0.35.0-dev` /
+  `v0.36.0-dev` + 历史线 `0.10.2`；版本线详情见 README「概述·版本」矩阵。
+
+## 审计记录
+
+| 日期 | 场景 | 对象 | 结论 |
+|---|---|---|---|
+| 2026-12-31 | 推送前全树红线审计（audit.sh 全树模式） | main 线工作树（README 规范化核验） | AUDIT PASS（禁串/CI/运维/型号/SDK 版本检查零真命中） |
+
+---
+
+## Project skills and agents
 
 Project workflows are stored in `.agents/` and can be read by any coding agent.
 Use this file as the discovery entry point when the client does not automatically
